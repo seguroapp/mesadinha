@@ -14,6 +14,8 @@ import {
   buildInitialEntries,
   calculateChildTotals,
   formatCurrency,
+  mergeEntries,
+  parseMoneyInput,
 } from './utils/calculations';
 
 const FILTERS = [
@@ -22,11 +24,69 @@ const FILTERS = [
   { id: 'acrescimo', label: 'Acrescimos' },
 ];
 
-const EMPTY_ENTRIES = buildInitialEntries(CHILDREN, RULES);
+const LEGACY_CHILD_IDS = ['natalia', 'livia'];
+
+function normalizeChildren(savedChildren) {
+  return CHILDREN.map((child, index) => ({
+    id: child.id,
+    name: savedChildren?.[index]?.name || '',
+  }));
+}
+
+function normalizeSettings(savedSettings) {
+  return {
+    monthLabel: savedSettings?.monthLabel || INITIAL_SETTINGS.monthLabel,
+    baseAmount: String(savedSettings?.baseAmount || INITIAL_SETTINGS.baseAmount),
+    paymentDay: String(savedSettings?.paymentDay || INITIAL_SETTINGS.paymentDay),
+    setupCompleted: Boolean(savedSettings?.setupCompleted),
+    children: normalizeChildren(savedSettings?.children),
+  };
+}
+
+function normalizeRules(savedRules) {
+  if (!Array.isArray(savedRules) || !savedRules.length) {
+    return RULES;
+  }
+
+  return RULES.map((defaultRule) => {
+    const savedRule = savedRules.find((rule) => rule.id === defaultRule.id);
+
+    if (!savedRule) {
+      return defaultRule;
+    }
+
+    return {
+      ...defaultRule,
+      amount: Number.isFinite(savedRule.amount) ? savedRule.amount : defaultRule.amount,
+    };
+  });
+}
+
+function normalizeEntries(savedEntries, children, rules) {
+  const nextEntries = buildInitialEntries(children, rules);
+
+  children.forEach((child, index) => {
+    const existingEntries =
+      savedEntries?.[child.id] ||
+      savedEntries?.[LEGACY_CHILD_IDS[index]] ||
+      {};
+
+    rules.forEach((rule) => {
+      nextEntries[child.id][rule.id] = existingEntries[rule.id] || 0;
+    });
+  });
+
+  return nextEntries;
+}
+
+function formatAmountInput(rule) {
+  return Math.abs(rule.amount).toFixed(2).replace('.', ',');
+}
 
 export default function AllowanceApp() {
   const [settings, setSettings] = useState(INITIAL_SETTINGS);
-  const [entries, setEntries] = useState(EMPTY_ENTRIES);
+  const [rules, setRules] = useState(RULES);
+  const [entries, setEntries] = useState(buildInitialEntries(INITIAL_SETTINGS.children, RULES));
   const [activeFilter, setActiveFilter] = useState('all');
   const [isHydrated, setIsHydrated] = useState(false);
 
@@ -37,8 +97,12 @@ export default function AllowanceApp() {
 
         if (savedState) {
           const parsed = JSON.parse(savedState);
-          setSettings(parsed.settings || INITIAL_SETTINGS);
-          setEntries(parsed.entries || EMPTY_ENTRIES);
+          const nextSettings = normalizeSettings(parsed.settings);
+          const nextRules = normalizeRules(parsed.rules);
+
+          setSettings(nextSettings);
+          setRules(nextRules);
+          setEntries(normalizeEntries(parsed.entries, nextSettings.children, nextRules));
         }
       } catch (error) {
         console.warn('Nao foi possivel carregar os dados.', error);
@@ -58,36 +122,68 @@ export default function AllowanceApp() {
     const saveTimeout = setTimeout(() => {
       AsyncStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({ settings, entries })
+        JSON.stringify({ settings, rules, entries })
       ).catch((error) => {
         console.warn('Nao foi possivel salvar os dados.', error);
       });
     }, 350);
 
     return () => clearTimeout(saveTimeout);
-  }, [entries, isHydrated, settings]);
+  }, [entries, isHydrated, rules, settings]);
 
   const filteredRules = useMemo(() => {
     if (activeFilter === 'all') {
-      return RULES;
+      return rules;
     }
 
-    return RULES.filter((rule) => rule.category === activeFilter);
-  }, [activeFilter]);
+    return rules.filter((rule) => rule.category === activeFilter);
+  }, [activeFilter, rules]);
 
   const totalsByChild = useMemo(() => {
-    return CHILDREN.reduce((accumulator, child) => {
+    return settings.children.reduce((accumulator, child) => {
       accumulator[child.id] = calculateChildTotals(
         Number(settings.baseAmount) || 0,
-        RULES,
+        rules,
         entries[child.id] || {}
       );
       return accumulator;
     }, {});
-  }, [entries, settings.baseAmount]);
+  }, [entries, rules, settings.baseAmount, settings.children]);
 
   function updateSetting(key, value) {
     setSettings((current) => ({ ...current, [key]: value }));
+  }
+
+  function updateChildName(childId, value) {
+    setSettings((current) => ({
+      ...current,
+      children: current.children.map((child) =>
+        child.id === childId ? { ...child, name: value } : child
+      ),
+    }));
+  }
+
+  function updateRuleAmount(ruleId, value) {
+    const normalizedValue = Number(parseMoneyInput(value));
+
+    setRules((current) =>
+      current.map((rule) => {
+        if (rule.id !== ruleId) {
+          return rule;
+        }
+
+        if (!Number.isFinite(normalizedValue)) {
+          return { ...rule, amount: 0 };
+        }
+
+        const absoluteValue = Math.abs(normalizedValue);
+
+        return {
+          ...rule,
+          amount: rule.category === 'desconto' ? -absoluteValue : absoluteValue,
+        };
+      })
+    );
   }
 
   function changeCount(childId, ruleId, nextValue) {
@@ -106,9 +202,77 @@ export default function AllowanceApp() {
       {
         text: 'Zerar',
         style: 'destructive',
-        onPress: () => setEntries(buildInitialEntries(CHILDREN, RULES)),
+        onPress: () => setEntries(buildInitialEntries(settings.children, rules)),
       },
     ]);
+  }
+
+  function confirmSetup() {
+    const hasNames = settings.children.every((child) => child.name.trim());
+    const hasBaseAmount = Number(parseMoneyInput(settings.baseAmount)) > 0;
+
+    if (!hasNames) {
+      Alert.alert('Faltam nomes', 'Preencha o nome de todas as pessoas.');
+      return;
+    }
+
+    if (!hasBaseAmount) {
+      Alert.alert('Valor invalido', 'Informe o valor total a receber.');
+      return;
+    }
+
+    setSettings((current) => ({
+      ...current,
+      baseAmount: parseMoneyInput(current.baseAmount),
+      setupCompleted: true,
+    }));
+    setEntries((current) => mergeEntries(current, settings.children, rules));
+  }
+
+  if (!settings.setupCompleted) {
+    return (
+      <ScrollView contentContainerStyle={styles.content} style={styles.container}>
+        <View style={styles.heroCard}>
+          <Text style={styles.eyebrow}>Primeiro acesso</Text>
+          <Text style={styles.title}>Quem vai usar?</Text>
+          <Text style={styles.subtitle}>
+            Informe os nomes das pessoas e o valor total que cada uma pode receber no mes.
+          </Text>
+        </View>
+
+        <View style={styles.settingsCard}>
+          <Text style={styles.sectionTitle}>Cadastro inicial</Text>
+          {settings.children.map((child, index) => (
+            <View key={child.id} style={styles.inputBlockWide}>
+              <Text style={styles.inputLabel}>Nome da pessoa {index + 1}</Text>
+              <TextInput
+                onChangeText={(value) => updateChildName(child.id, value)}
+                placeholder={`Pessoa ${index + 1}`}
+                placeholderTextColor="#957c68"
+                style={styles.input}
+                value={child.name}
+              />
+            </View>
+          ))}
+
+          <View style={styles.inputBlockWide}>
+            <Text style={styles.inputLabel}>Valor total a receber</Text>
+            <TextInput
+              keyboardType="decimal-pad"
+              onChangeText={(value) => updateSetting('baseAmount', parseMoneyInput(value))}
+              placeholder="150,00"
+              placeholderTextColor="#957c68"
+              style={styles.input}
+              value={settings.baseAmount}
+            />
+          </View>
+
+          <Pressable onPress={confirmSetup} style={styles.primaryButton}>
+            <Text style={styles.primaryButtonText}>Entrar no app</Text>
+          </Pressable>
+        </View>
+      </ScrollView>
+    );
   }
 
   return (
@@ -117,8 +281,7 @@ export default function AllowanceApp() {
         <Text style={styles.eyebrow}>Controle familiar</Text>
         <Text style={styles.title}>Regras da mesada</Text>
         <Text style={styles.subtitle}>
-          Lance descontos e acrescimos por tarefa, acompanhe o saldo do mes e
-          mantenha tudo salvo no celular.
+          Lance descontos e acrescimos por tarefa, acompanhe o saldo do mes e mantenha tudo salvo no celular.
         </Text>
       </View>
 
@@ -129,6 +292,7 @@ export default function AllowanceApp() {
             <Text style={styles.resetButtonText}>Zerar mes</Text>
           </Pressable>
         </View>
+
         <View style={styles.inputRow}>
           <View style={styles.inputBlockWide}>
             <Text style={styles.inputLabel}>Mes</Text>
@@ -152,13 +316,27 @@ export default function AllowanceApp() {
             />
           </View>
         </View>
+
+        {settings.children.map((child, index) => (
+          <View key={child.id} style={styles.inputBlockWide}>
+            <Text style={styles.inputLabel}>Nome da pessoa {index + 1}</Text>
+            <TextInput
+              onChangeText={(value) => updateChildName(child.id, value)}
+              placeholder={`Pessoa ${index + 1}`}
+              placeholderTextColor="#957c68"
+              style={styles.input}
+              value={child.name}
+            />
+          </View>
+        ))}
+
         <View style={styles.inputRow}>
           <View style={styles.inputBlockWide}>
-            <Text style={styles.inputLabel}>Valor base da mesada</Text>
+            <Text style={styles.inputLabel}>Valor total a receber</Text>
             <TextInput
               keyboardType="decimal-pad"
-              onChangeText={(value) => updateSetting('baseAmount', value.replace(',', '.'))}
-              placeholder="15.00"
+              onChangeText={(value) => updateSetting('baseAmount', parseMoneyInput(value))}
+              placeholder="150,00"
               placeholderTextColor="#957c68"
               style={styles.input}
               value={settings.baseAmount}
@@ -172,12 +350,12 @@ export default function AllowanceApp() {
       </View>
 
       <View style={styles.summaryGrid}>
-        {CHILDREN.map((child) => {
+        {settings.children.map((child) => {
           const totals = totalsByChild[child.id];
 
           return (
             <View key={child.id} style={styles.summaryCard}>
-              <Text style={styles.summaryName}>{child.name}</Text>
+              <Text style={styles.summaryName}>{child.name || 'Sem nome'}</Text>
               <Text style={styles.summaryAmount}>{formatCurrency(totals.finalAmount)}</Text>
               <View style={styles.summaryRow}>
                 <Text style={styles.summaryLabel}>Descontos</Text>
@@ -221,29 +399,41 @@ export default function AllowanceApp() {
           <View key={rule.id} style={styles.ruleCard}>
             <View style={styles.ruleTopRow}>
               <Text style={styles.ruleTitle}>{rule.title}</Text>
-              <View
-                style={[
-                  styles.amountBadge,
-                  rule.amount < 0 ? styles.amountBadgeNegative : styles.amountBadgePositive,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.amountBadgeText,
-                    rule.amount < 0 ? styles.amountBadgeTextNegative : styles.amountBadgeTextPositive,
-                  ]}
-                >
-                  {rule.amount < 0 ? '-' : '+'}
-                  {formatCurrency(Math.abs(rule.amount))}
-                </Text>
+              <View style={styles.ruleValueEditor}>
+                <Text style={styles.inputLabel}>Valor da acao</Text>
+                <TextInput
+                  keyboardType="decimal-pad"
+                  onChangeText={(value) => updateRuleAmount(rule.id, value)}
+                  placeholder="0,00"
+                  placeholderTextColor="#957c68"
+                  style={styles.ruleValueInput}
+                  value={formatAmountInput(rule)}
+                />
               </View>
             </View>
 
-            {CHILDREN.map((child) => {
+            <View
+              style={[
+                styles.amountBadge,
+                rule.amount < 0 ? styles.amountBadgeNegative : styles.amountBadgePositive,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.amountBadgeText,
+                  rule.amount < 0 ? styles.amountBadgeTextNegative : styles.amountBadgeTextPositive,
+                ]}
+              >
+                {rule.amount < 0 ? '-' : '+'}
+                {formatCurrency(Math.abs(rule.amount))}
+              </Text>
+            </View>
+
+            {settings.children.map((child) => {
               const count = entries[child.id]?.[rule.id] || 0;
               return (
                 <View key={child.id} style={styles.childActionRow}>
-                  <Text style={styles.childName}>{child.name}</Text>
+                  <Text style={styles.childName}>{child.name || 'Sem nome'}</Text>
                   <View style={styles.stepper}>
                     <Pressable
                       onPress={() => changeCount(child.id, rule.id, count - 1)}
@@ -336,6 +526,19 @@ const styles = StyleSheet.create({
   resetButtonText: {
     color: '#9b3d1d',
     fontWeight: '700',
+  },
+  primaryButton: {
+    backgroundColor: '#243447',
+    borderRadius: 18,
+    paddingVertical: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 6,
+  },
+  primaryButtonText: {
+    color: '#fff7ed',
+    fontSize: 16,
+    fontWeight: '800',
   },
   inputRow: {
     flexDirection: 'row',
@@ -481,7 +684,21 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
   },
+  ruleValueEditor: {
+    width: 110,
+    gap: 6,
+  },
+  ruleValueInput: {
+    backgroundColor: '#fffaf4',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    color: '#2f2a25',
+    fontSize: 14,
+    fontWeight: '700',
+  },
   amountBadge: {
+    alignSelf: 'flex-start',
     borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 8,

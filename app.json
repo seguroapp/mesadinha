@@ -13,6 +13,11 @@
     ],
     "android": {
       "package": "com.mesada.app"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "9b171ab4-ad2f-4f18-ba90-b615ab724277"
+      }
     }
   }
 }

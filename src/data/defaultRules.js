@@ -2,11 +2,16 @@ export const INITIAL_SETTINGS = {
   monthLabel: 'Marco / Abril',
   baseAmount: '15.00',
   paymentDay: '20',
+  setupCompleted: false,
+  children: [
+    { id: 'child-1', name: '' },
+    { id: 'child-2', name: '' },
+  ],
 };
 
 export const CHILDREN = [
-  { id: 'natalia', name: 'Natalia' },
-  { id: 'livia', name: 'Livia' },
+  { id: 'child-1', name: 'Pessoa 1' },
+  { id: 'child-2', name: 'Pessoa 2' },
 ];
 
 export const RULES = [

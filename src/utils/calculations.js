@@ -3,7 +3,11 @@ export function formatCurrency(value) {
   const absoluteValue = Math.abs(normalizedValue);
   const fixedValue = absoluteValue.toFixed(2).replace('.', ',');
 
-  return `${fixedValue} €`;
+  return `R$ ${fixedValue}`;
+}
+
+export function parseMoneyInput(value) {
+  return value.replace(/[^\d,.-]/g, '').replace(',', '.');
 }
 
 export function buildInitialEntries(children, rules) {
@@ -15,6 +19,20 @@ export function buildInitialEntries(children, rules) {
 
     return childAccumulator;
   }, {});
+}
+
+export function mergeEntries(existingEntries, children, rules) {
+  const nextEntries = buildInitialEntries(children, rules);
+
+  children.forEach((child) => {
+    const childEntries = existingEntries[child.id] || {};
+
+    rules.forEach((rule) => {
+      nextEntries[child.id][rule.id] = childEntries[rule.id] || 0;
+    });
+  });
+
+  return nextEntries;
 }
 
 export function calculateChildTotals(baseAmount, rules, childEntries) {
