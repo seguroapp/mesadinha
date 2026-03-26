@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "name": "Mesada",
+    "slug": "mesada-app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#f6efe5"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "android": {
+      "package": "com.mesada.app"
+    }
+  }
+}
